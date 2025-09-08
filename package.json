@@ -1,0 +1,18 @@
+{
+    "name": "tradutor-tela",
+    "version": "1.0.0",
+    "main": "main.js",
+    "type": "module",
+    "scripts": {
+        "start": "electron ."
+    },
+    "dependencies": {
+        "google-translate-api-x": "^10.7.2",
+        "screenshot-desktop": "^1.15.0",
+        "sharp": "^0.34.3",
+        "tesseract.js": "^5.0.6"
+    },
+    "devDependencies": {
+        "electron": "^31.0.0"
+    }
+}
