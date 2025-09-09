@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain } from "electron";
+import { app, BrowserWindow, ipcMain, screen } from "electron";
 import screenshot from "screenshot-desktop";
 import { extrairTexto } from "./ocr.js";
 import { traduzirTexto } from "./translate.js";
@@ -9,80 +9,108 @@ import { fileURLToPath } from 'url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-let mainWindow;
+let overlayWindow;
+let controlWindow;
 
-function createWindow() {
-    mainWindow = new BrowserWindow({
-        transparent: true,
+function createControlWindow() {
+    controlWindow = new BrowserWindow({
+        width: 300,
+        height: 120,
         frame: false,
+        transparent: true,
         alwaysOnTop: true,
-        fullscreen: true,
+        resizable: false,
         webPreferences: {
             preload: path.join(__dirname, 'preload.js'),
             nodeIntegration: false,
             contextIsolation: true
         }
     });
-
-    mainWindow.loadFile("index.html");
-
-    mainWindow.on('closed', () => {
-        mainWindow = null;
-    });
+    controlWindow.loadFile(path.join(__dirname, 'controls.html'));
 }
 
-// --- NOVAS SEÇÕES ---
-// Ouvinte para minimizar a janela
-ipcMain.on('minimize-window', () => {
-    mainWindow?.minimize();
-});
+function createOverlayWindow() {
+    const primaryDisplay = screen.getPrimaryDisplay();
+    const { width, height } = primaryDisplay.workAreaSize;
 
-// Ouvinte para fechar a janela
-ipcMain.on('close-window', () => {
-    mainWindow?.close();
-});
-// --- FIM DAS NOVAS SEÇÕES ---
-
-app.on("ready", createWindow);
-
-app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') {
-        app.quit();
-    }
-});
-
-app.on('activate', () => {
-    if (mainWindow === null) {
-        createWindow();
-    }
-});
-
-ipcMain.handle("captura-e-traduz", async (event, rect) => {
-    try {
-        if (!rect || rect.width <= 5 || rect.height <= 5) {
-            return "Área de seleção muito pequena.";
+    overlayWindow = new BrowserWindow({
+        width,
+        height,
+        x: 0,
+        y: 0,
+        transparent: true,
+        frame: false,
+        alwaysOnTop: true,
+        skipTaskbar: true,
+        webPreferences: {
+            preload: path.join(__dirname, 'preload.js'),
+            nodeIntegration: false,
+            contextIsolation: true
         }
+    });
+    overlayWindow.loadFile(path.join(__dirname, 'index.html'));
+    overlayWindow.setIgnoreMouseEvents(true);
+}
 
+app.on("ready", () => {
+    createControlWindow();
+    createOverlayWindow();
+});
+
+ipcMain.on('close-app', () => app.quit());
+
+ipcMain.handle("translate-screen", async () => {
+    try {
         const imgBuffer = await screenshot({ format: "png" });
 
-        const croppedBuffer = await sharp(imgBuffer)
-            .extract({
-                left: Math.round(rect.x),
-                top: Math.round(rect.y),
-                width: Math.round(rect.width),
-                height: Math.round(rect.height)
-            })
+        const { width } = await sharp(imgBuffer).metadata();
+        const RESIZE_FACTOR = 2; // Reduzido para 2x para um bom equilíbrio entre performance e precisão
+
+        // Pipeline de processamento com normalização para contraste aprimorado
+        const processedBuffer = await sharp(imgBuffer)
+            .resize(width * RESIZE_FACTOR)
+            .grayscale()
+            .normalize() // Ajusta o contraste da imagem automaticamente
+            .sharpen() // Aumenta a nitidez
             .toBuffer();
 
-        const texto = await extrairTexto(croppedBuffer);
-        if (!texto) {
-            return "Nenhum texto detectado.";
-        }
+        const ocrResult = await extrairTexto(processedBuffer);
 
-        const traducao = await traduzirTexto(texto);
-        return traducao;
+        if (!ocrResult.lines || ocrResult.lines.length === 0) return [];
+
+        const urlRegex = /(\b(https?|ftp|file):\/\/[-A-Z0-9+&@#\/%?=~_|!:,.;]*[-A-Z0-9+&@#\/%=~_|])|(\bwww\.[-A-Z0-9+&@#\/%?=~_|!:,.;]*[-A-Z0-9+&@#\/%=~_|])|(\b[-A-Z0-9]+(\.[A-Z]{2,})+)/ig;
+        const filteredLines = ocrResult.lines.filter(line => {
+            const text = line.text.trim();
+            if (text.length < 2 || text.length > 100) return false; // Filtra textos muito curtos ou muito longos
+            if (urlRegex.test(text)) return false;
+            return true;
+        });
+
+        const translationPromises = filteredLines.map(async (line) => {
+            const translatedText = await traduzirTexto(line.text);
+            return {
+                translatedText,
+                bbox: {
+                    x0: line.bbox.x0 / RESIZE_FACTOR,
+                    y0: line.bbox.y0 / RESIZE_FACTOR,
+                    x1: line.bbox.x1 / RESIZE_FACTOR,
+                    y1: line.bbox.y1 / RESIZE_FACTOR,
+                }
+            };
+        });
+
+        return (await Promise.all(translationPromises)).filter(Boolean);
+
     } catch (err) {
-        console.error("Erro no processo de captura e tradução:", err);
-        return `Erro: ${err.message}`;
+        console.error("Erro no processo de tradução:", err);
+        return []; // Retorna array vazio em caso de erro
     }
+});
+
+ipcMain.on('clear-translations', () => {
+    overlayWindow.webContents.send('clear-overlays');
+});
+
+ipcMain.on('show-translations', (event, translatedLines) => {
+    overlayWindow.webContents.send('draw-overlays', translatedLines);
 });

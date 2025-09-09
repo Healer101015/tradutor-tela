@@ -1,109 +1,37 @@
-let startX, startY;
-const area = document.getElementById("area");
-const stopButton = document.getElementById("stopButton");
-const statusText = document.getElementById("status-text");
-const resultadoWrapper = document.getElementById("resultado-wrapper");
+const overlayContainer = document.getElementById('overlay-container');
 
-// Botões da janela
-const minimizeBtn = document.getElementById('minimize-btn');
-const closeBtn = document.getElementById('close-btn');
+window.electronAPI.on('draw-overlays', (translatedLines) => {
+    // Limpa as traduções antigas antes de desenhar as novas
+    overlayContainer.innerHTML = '';
 
-let rectSelecionado = null;
-let intervalo = null;
-
-// --- NOVAS FUNÇÕES PARA CONTROLE DA JANELA ---
-minimizeBtn.addEventListener('click', () => {
-    window.electronAPI.send('minimize-window');
-});
-
-closeBtn.addEventListener('click', () => {
-    window.electronAPI.send('close-window');
-});
-// ---------------------------------------------
-
-function startTranslationLoop() {
-    if (intervalo) clearInterval(intervalo);
-    stopButton.style.display = "block";
-    statusText.innerText = "Traduzindo...";
-
-    const captureAndTranslate = async () => {
-        if (!rectSelecionado) return;
-        try {
-            const traducao = await window.electronAPI.invoke("captura-e-traduz", rectSelecionado);
-
-            // --- LÓGICA DE POSICIONAMENTO DA TRADUÇÃO ---
-            resultadoWrapper.innerText = traducao || "Nenhum texto encontrado.";
-            resultadoWrapper.style.left = `${rectSelecionado.x}px`;
-            resultadoWrapper.style.top = `${rectSelecionado.y}px`;
-            resultadoWrapper.style.width = `${rectSelecionado.width}px`; // Opcional: define a largura
-            resultadoWrapper.style.display = 'block';
-
-        } catch (error) {
-            console.error("Erro durante a tradução:", error);
-            statusText.innerText = "Erro ao traduzir.";
-            stopTranslationLoop();
-        }
-    };
-
-    captureAndTranslate();
-    intervalo = setInterval(captureAndTranslate, 3000);
-}
-
-function stopTranslationLoop() {
-    if (intervalo) {
-        clearInterval(intervalo);
-        intervalo = null;
+    if (!translatedLines || translatedLines.length === 0) {
+        return; // Sai da função se não houver nada para traduzir
     }
-    stopButton.style.display = "none";
-    resultadoWrapper.style.display = "none"; // Esconde o resultado
-    statusText.innerText = "Tradução parada. Selecione uma nova área.";
-}
 
-stopButton.addEventListener("click", stopTranslationLoop);
+    translatedLines.forEach(line => {
+        const el = document.createElement('div');
+        el.className = 'translated-line';
+        el.innerText = line.translatedText;
 
-document.addEventListener("mousedown", (e) => {
-    // Ignora cliques nos botões
-    if (e.target.tagName === 'BUTTON') return;
+        const { bbox } = line;
+        const height = bbox.y1 - bbox.y0;
+        const width = bbox.x1 - bbox.x0;
 
-    stopTranslationLoop();
-    startX = e.clientX;
-    startY = e.clientY;
-    area.style.left = startX + "px";
-    area.style.top = startY + "px";
-    area.style.width = "0px";
-    area.style.height = "0px";
-    area.style.display = "block";
+        // Define o tamanho e posição da caixa para cobrir o texto original
+        el.style.left = `${bbox.x0}px`;
+        el.style.top = `${bbox.y0}px`;
+        el.style.width = `${width}px`;
+        el.style.height = `${height}px`;
+
+        // Lógica de fonte corrigida e mais segura
+        // Usa 70% da altura para uma fonte visivelmente menor e mais natural
+        el.style.fontSize = `${height * 0.7}px`;
+        el.style.lineHeight = `${height}px`; // Garante alinhamento vertical
+
+        overlayContainer.appendChild(el);
+    });
 });
 
-document.addEventListener("mousemove", (e) => {
-    if (startX !== undefined) {
-        const width = e.clientX - startX;
-        const height = e.clientY - startY;
-        area.style.width = Math.abs(width) + "px";
-        area.style.height = Math.abs(height) + "px";
-        area.style.left = (width < 0 ? e.clientX : startX) + "px";
-        area.style.top = (height < 0 ? e.clientY : startY) + "px";
-    }
-});
-
-document.addEventListener("mouseup", async () => {
-    if (startX !== undefined) {
-        area.style.display = "none";
-
-        rectSelecionado = {
-            x: parseInt(area.style.left) || 0,
-            y: parseInt(area.style.top) || 0,
-            width: parseInt(area.style.width) || 0,
-            height: parseInt(area.style.height) || 0
-        };
-
-        if (rectSelecionado.width > 5 && rectSelecionado.height > 5) {
-            startTranslationLoop();
-        } else {
-            statusText.innerText = "Área inválida — selecione novamente!";
-            rectSelecionado = null;
-        }
-
-        startX = undefined;
-    }
+window.electronAPI.on('clear-overlays', () => {
+    overlayContainer.innerHTML = '';
 });
